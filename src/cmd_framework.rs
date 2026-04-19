@@ -151,11 +151,15 @@ pub(crate) async fn resume(ctx : Context<'_, GlobalState, Error>) -> Result<(), 
 #[command(slash_command)]
 pub(crate) async fn search(ctx : Context<'_, GlobalState, Error>,
 						#[description = "Text to search YouTube for"] query : String) -> Result<(), Error> {
-	ctx.send(
-		CreateReply::default()
-			.content("Not implemented yet!")
-			.ephemeral(true)
-	).await?;
+	let lollypop = josh_lollypop::db_manager::LollypopManager::default();
+
+	if let Some(result) = lollypop.get_top_result(&query)? {
+		ctx.reply(format!("Found \"{}\"!", result.name)).await?;
+	} else {
+		ctx.reply("No matches found!").await?;
+	}
+
+
 	Ok(())
 }
 
