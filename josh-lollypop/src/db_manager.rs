@@ -8,7 +8,7 @@ use super::lollypop_types::tracks::Track;
 
 #[derive(Debug)]
 pub struct LollypopManager {
-	file_path : Arc<PathBuf>,
+	_file_path : Arc<PathBuf>,
 	connection: Connection,
 }
 
@@ -20,7 +20,7 @@ impl LollypopManager {
 	where P : AsRef<Path> {
 		let file_path = Arc::from(file_path.as_ref().to_path_buf());
 		let connection = Self::open_connection(&*file_path)?;
-		Ok(Self { file_path, connection })
+		Ok(Self { _file_path: file_path, connection })
 	}
 
 	pub fn get_user_path() -> PathBuf {
@@ -74,8 +74,8 @@ impl LollypopManager {
 impl Default for LollypopManager {
 	/// I don't recommend using `default` yet, since it panics!
 	fn default() -> Self {
-		let file_path : Arc<PathBuf> = dbg!(Self::get_user_path().into());
+		let file_path : Arc<PathBuf> = Self::get_user_path().into();
 		let connection = Self::open_connection(&*file_path).unwrap();
-		Self { file_path, connection }
+		Self { _file_path: file_path, connection }
 	}
 }

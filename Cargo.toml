@@ -8,10 +8,19 @@ serenity = "0.12.*"
 songbird = "0.6.*"
 poise = "0.6.*"
 josh-lollypop = { path = "./josh-lollypop" }
-
+symphonia = { version = "0.5.*", features = ["mp3", "aac", "ogg",] }
 
 anyhow = "1.0.*"
 serde = "1.0.*"
 serde_json = "1.0.*"
 tokio = { version="1.52.*", features = ["rt-multi-thread"] }
 chrono = "0.4.*"
+
+#[dev-dependencies]
+tracing = "0.1.*"
+tracing-subscriber = "0.3.*"
+
+# I trust the dependencies, so we'll build them all in release
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

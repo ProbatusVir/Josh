@@ -1,13 +1,22 @@
-use chrono::{ Local, };
+use std::fmt::{Display, Formatter};
+use chrono::{Local, };
 use anyhow::Error;
 use poise::{command, Context, CreateReply};
+use songbird::tracks::Track;
 use crate::global_state::GlobalState;
 use poise::serenity_prelude::model::channel::Attachment;
-use songbird::Call;
+use songbird::{Call, Event, Songbird, TrackEvent };
+use std::sync::Arc;
+use poise::serenity_prelude::{GuildId, ChannelId};
+use poise::serenity_prelude::prelude::Mutex;
+use songbird::input::{File, };
+use crate::music_queue::{MusicQueueEventHandler, QueueError};
+
+type Ctx<'a> = Context<'a, GlobalState, Error>;
 
 /// Find out how long the bot's been running!
 #[command(slash_command)]
-pub(crate) async fn uptime(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn uptime(ctx : Ctx<'_>) -> Result<(), Error> {
 	let data = ctx.data();
 	let start_time = data.get_start_time();
 	let uptime = Local::now() - start_time;
@@ -20,7 +29,7 @@ pub(crate) async fn uptime(ctx : Context<'_, GlobalState, Error>) -> Result<(), 
 
 /// Make me say something!
 #[command(slash_command)]
-pub(crate) async fn say(ctx : Context<'_, GlobalState, Error>,
+pub(crate) async fn say(ctx : Ctx<'_>,
 						#[description = "What should I say?"] thing_to_say : String) -> Result<(), Error> {
 	ctx.say(thing_to_say).await?;
 	Ok(())
@@ -28,7 +37,7 @@ pub(crate) async fn say(ctx : Context<'_, GlobalState, Error>,
 
 /// Write Pig-Latin!
 #[command(slash_command, rename="pig-latin")]
-pub(crate) async fn pig_latin(ctx : Context<'_, GlobalState, Error>,
+pub(crate) async fn pig_latin(ctx : Ctx<'_>,
 							#[description = "What to pig-latinize"] phrase : String) -> Result<(), Error> {
 
 
@@ -36,9 +45,9 @@ pub(crate) async fn pig_latin(ctx : Context<'_, GlobalState, Error>,
 	let mut new_phrase = String::default();
 	for word in words {
 		let mut new_word = word.to_owned();
-		let first_letter = word.chars().nth(0).unwrap_or_default();
+		let first_letter = word.chars().next().unwrap_or_default();
 		new_word.push(first_letter);
-		new_word = new_word + if "aeiouAEIOU".contains(first_letter) { "yay" } else { "ay" };
+		new_word += if "aeiouAEIOU".contains(first_letter) { "yay" } else { "ay" };
 		new_word.push(' ');
 		new_phrase.push_str(&new_word[1..]);
 	}
@@ -50,32 +59,79 @@ pub(crate) async fn pig_latin(ctx : Context<'_, GlobalState, Error>,
 
 /// Play.
 #[command(slash_command)]
-pub(crate) async fn play(ctx : Context<'_, GlobalState, Error>,
-						#[description = "Accepts a YT link or a search"] yt_query : String) -> Result<(), Error> {
-	ctx.send(
-		CreateReply::default()
-			.content("Not implemented yet!")
-			.ephemeral(true)
-	).await?;
-	Ok(())
+pub(crate) async fn play(ctx : Ctx<'_>,
+                        #[description = "Accepts a YT link or a search"] yt_query : String) -> Result<(), Error> {
+    let call = join_internal(ctx).await?;
+
+    let db = josh_lollypop::db_manager::LollypopManager::default();
+    let tracks = db.get_songs_by_name(&yt_query)?;
+
+    match tracks.first() {
+        Some(track) =>  {
+            // FIXME: I think we can make this cheaper with a Box with explicit lifetime annotation
+            //        Let's not have any std::io errors.
+            let uri = track.uri.clone().strip_prefix("file://").ok_or(std::io::Error::other("Weird URI"))?.to_owned();
+            let track_file = File::new(uri);
+
+            ctx.reply(format!("Now queueing: \"{}\"", track.name)).await?;
+
+
+            let track = Track::from(track_file);
+
+            // FIXME: This is the PoC
+            // acquire the queue
+            {
+                let guild_state = ctx.data().get_guild_state(&ctx).await?;
+                let mut guild_lock = guild_state.lock().await;
+                guild_lock.push_back(track);
+            }
+
+            let guild_state = ctx.data().get_guild_state(&ctx).await?;
+            
+            let track = {
+                let mut guild_lock = guild_state.lock().await;
+                
+
+                if let Some(track) = guild_lock.pop_front() {
+                    track
+                } else {
+                    Err(QueueError::QueueEmpty)?
+                }
+            };
+
+            let _handle = {
+                let mut call_lock = call.lock().await;
+                call_lock.play(track)
+            };
+
+            let _ = _handle.add_event(Event::Track(TrackEvent::End), MusicQueueEventHandler { guild_state });
+        }
+        None => {
+            // FIXME: Get the song from somewhere else.
+            Err(std::io::Error::other("Song not found..."))?
+        }
+    }
+
+    Ok(())
 }
 
 /// Play a file! WIP
 #[command(slash_command, rename="play-file")]
-pub(crate) async fn play_file(ctx : Context<'_, GlobalState, Error>,
-							#[description = "Please attach a file"] file : Attachment) -> Result<(), Error> {
-	ctx.send(
-		CreateReply::default()
-			.content("Not implemented yet!")
-			.ephemeral(true)
-	).await?;
-	Ok(())
+pub(crate) async fn play_file(ctx : Ctx<'_>,
+                             #[description = "Please attach a file"] file : Attachment) -> Result<(), Error> {
+    dbg!(file);	
+    ctx.send(
+            CreateReply::default()
+                    .content("Not implemented yet!")
+                    .ephemeral(true)
+    ).await?;
+    Ok(())
 }
 
 
 /// Clear the queue.
 #[command(slash_command, rename="clear-queue")]
-pub(crate) async fn clear_queue(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn clear_queue(ctx : Ctx<'_>) -> Result<(), Error> {
 	ctx.send(
 		CreateReply::default()
 			.content("Not implemented yet!")
@@ -85,38 +141,43 @@ pub(crate) async fn clear_queue(ctx : Context<'_, GlobalState, Error>) -> Result
 }
 
 /// The bot silently joins the call.
-#[command(slash_command)]
-pub(crate) async fn join(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
-	ctx.send(
-		CreateReply::default()
-			.content("Not implemented yet!")
-			.ephemeral(true)
-	).await?;
-	return Ok(());
+#[command(slash_command, guild_only)]
+pub(crate) async fn join(ctx : Ctx<'_>) -> Result<(), Error> {
+    let (guild_id, channel_id, manager) = get_songbird_ctx(ctx).await?;
+    manager.join(guild_id, channel_id).await?;
 
-	if let Some(guild) = ctx.guild() {
-		if let Some(voice_state) = guild.voice_states.get(&ctx.author().id) {
-			if let Some(channel_id) = voice_state.channel_id {
-				todo!("Erm, I forgorted what I was doing...");
-			} else {
-				ctx.reply("There was no channel to join.").await?;
-			}
-		} else {
-			eprintln!("Could not get the voice state. Does this mean there were no voice channels?");
-		}
-	};
+    ctx.reply(format!("Joined {}", channel_id.name(ctx).await.unwrap_or("???unknown???".to_string()))).await?;
 
-	/*ctx.send(
-		CreateReply::default()
-			.content("Not implemented yet!")
-			.ephemeral(true)
-	).await?;
-	Ok(())*/
+
+    Ok(())
+}
+
+async fn get_songbird_ctx(ctx : Ctx<'_>) -> Result<(GuildId, ChannelId, Arc<Songbird>), Error> {
+    let guild_id = ctx.guild_id().ok_or(JoinError::NoGuild)?;
+
+    let channel_id = {
+            // guild must be dropped before we hit an await.
+            let guild = ctx.guild().ok_or(JoinError::NoGuild)?;
+            let voice_states = guild.voice_states.get(&ctx.author().id).ok_or(JoinError::NoVoiceState)?;
+            voice_states.channel_id.ok_or(JoinError::NoChannelID)?
+    };
+
+    let manager = songbird::get(ctx.serenity_context())
+            .await.ok_or(JoinError::SerenityError)?;
+
+    Ok((guild_id, channel_id, manager))
+}
+
+async fn join_internal(ctx : Ctx<'_>) -> Result<Arc<Mutex<Call>>, Error> {
+    let (guild_id, channel_id, manager) = get_songbird_ctx(ctx).await?;
+    let call = manager.join(guild_id, channel_id).await?;
+
+    Ok(call)
 }
 
 /// Pause.
 #[command(slash_command)]
-pub(crate) async fn pause(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn pause(ctx : Ctx<'_>) -> Result<(), Error> {
 	ctx.send(
 		CreateReply::default()
 			.content("Not implemented yet!")
@@ -127,7 +188,7 @@ pub(crate) async fn pause(ctx : Context<'_, GlobalState, Error>) -> Result<(), E
 
 /// Get the queue.
 #[command(slash_command)]
-pub(crate) async fn queue(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn queue(ctx : Ctx<'_>) -> Result<(), Error> {
 	ctx.send(
 		CreateReply::default()
 			.content("Not implemented yet!")
@@ -138,7 +199,7 @@ pub(crate) async fn queue(ctx : Context<'_, GlobalState, Error>) -> Result<(), E
 
 /// Resume.
 #[command(slash_command)]
-pub(crate) async fn resume(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn resume(ctx : Ctx<'_>) -> Result<(), Error> {
 	ctx.send(
 		CreateReply::default()
 			.content("Not implemented yet!")
@@ -149,7 +210,7 @@ pub(crate) async fn resume(ctx : Context<'_, GlobalState, Error>) -> Result<(), 
 
 /// Get the top result of YouTube search
 #[command(slash_command)]
-pub(crate) async fn search(ctx : Context<'_, GlobalState, Error>,
+pub(crate) async fn search(ctx : Ctx<'_>,
 						#[description = "Text to search YouTube for"] query : String) -> Result<(), Error> {
 	let lollypop = josh_lollypop::db_manager::LollypopManager::default();
 
@@ -165,7 +226,7 @@ pub(crate) async fn search(ctx : Context<'_, GlobalState, Error>,
 
 /// Skip the current song.
 #[command(slash_command)]
-pub(crate) async fn skip(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn skip(ctx : Ctx<'_>) -> Result<(), Error> {
 	ctx.send(
 		CreateReply::default()
 			.content("Not implemented yet!")
@@ -177,7 +238,7 @@ pub(crate) async fn skip(ctx : Context<'_, GlobalState, Error>) -> Result<(), Er
 
 /// Stop something???.
 #[command(slash_command)]
-pub(crate) async fn stop(ctx : Context<'_, GlobalState, Error>) -> Result<(), Error> {
+pub(crate) async fn stop(ctx : Ctx<'_>) -> Result<(), Error> {
 	ctx.send(
 		CreateReply::default()
 			.content("Not implemented yet!")
@@ -185,4 +246,26 @@ pub(crate) async fn stop(ctx : Context<'_, GlobalState, Error>) -> Result<(), Er
 	).await?;
 	Ok(())
 }
+
+#[derive(Copy, Clone, Debug)]
+enum JoinError {
+	NoGuild,
+	NoVoiceState,
+	NoChannelID,
+	SerenityError,
+}
+
+impl Display for JoinError {
+	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+		match self {
+			JoinError::NoGuild => { "Join request did not come from a valid guild!" }
+			JoinError::NoVoiceState => { "Join request guild had no voice states!" }
+			JoinError::NoChannelID => { "No call to join!" }
+			JoinError::SerenityError => { "Could not get serenity context!" }
+		}.fmt(f)
+	}
+}
+
+impl std::error::Error for JoinError {}
+
 
