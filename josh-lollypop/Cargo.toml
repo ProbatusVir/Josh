@@ -1,0 +1,9 @@
+[package]
+name = "josh-lollypop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rusqlite = "0.39.*"
+anyhow = "1.0.*"
+glib = "0.22.*"
